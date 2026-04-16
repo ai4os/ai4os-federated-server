@@ -1,9 +1,10 @@
 import os
 import ast
+import numpy as np
 import flwr as fl
 import tensorflow as tf
 from flwr.common.logger import log
-from flwr.common import ndarrays_to_parameters
+from flwr.common import ndarrays_to_parameters, parameters_to_ndarrays
 from flwr.server.strategy import DifferentialPrivacyServerSideFixedClipping
 from flwr.server.strategy import MetricDifferentialPrivacyServerSideFixedClipping
 from codecarbon import OfflineEmissionsTracker
@@ -38,7 +39,6 @@ else:
     COUNTRY = "ESP"
 
 
-# Weighted average of the metric:
 def wavg_metric(metrics):
     global FEDERATED_METRIC
     list_metrics = []
@@ -135,6 +135,39 @@ elif FEDERATED_STRATEGY == "FedAvgOpt":
         evaluate_metrics_aggregation_fn=wavg_metric,
     )
 
+def get_divergence(wi, wj):
+    norm_wj = np.linalg.norm([np.linalg.norm(wj[i]) for i in range(len(wj))])
+    norm_wij = np.linalg.norm([np.linalg.norm(wi[i]-wj[i]) for i in range(len(wj))])
+
+    return norm_wij/norm_wj
+
+
+def weight_divergence(server_round, results):
+    client_weights = []
+    for client_proxy, fit_res in results:
+        weights = parameters_to_ndarrays(fit_res.parameters)
+        client_weights.append((client_proxy.cid, weights))
+
+    mean_weights = [
+        np.mean([w[1][i] for w in client_weights], axis=0)
+        for i in range(len(client_weights[0][1]))
+    ]
+
+    divergences = []
+    for i, (cid, weights) in enumerate(client_weights):
+        div = get_divergence(weights, mean_weights)
+        divergences.append((i + 1, cid, div))
+        print(f"ROUND {server_round} | Client {i + 1} (cid={cid}) | Divergence vs mean: {div:.3f}")
+
+class AggregateDivergence(type(strategy)):
+    def __init__(self, strategy):
+        params = strategy.__dict__
+        super().__init__(**params)
+
+    def aggregate_fit(self, server_round, results, failures):
+        weight_divergence(server_round, results)
+        return super().aggregate_fit(server_round, results, failures)
+
 
 class AggregateEmissions(type(strategy)):
     def __init__(self, strategy):
@@ -142,6 +175,8 @@ class AggregateEmissions(type(strategy)):
         super().__init__(**params)
 
     def aggregate_fit(self, server_round, results, failures):
+        weight_divergence(server_round, results)
+
         server_tracker = OfflineEmissionsTracker(
             country_iso_code=COUNTRY, save_to_file=False
         )
@@ -150,13 +185,11 @@ class AggregateEmissions(type(strategy)):
             server_round, results, failures
         )
 
-        # Emissions from clients
         client_emissions = [
             res.metrics["emissions"] for _, res in results if "emissions" in res.metrics
         ]
         total_client_emissions = sum(client_emissions) if client_emissions else 0.0
 
-        # Server-side emissions
         server_emissions = server_tracker.stop()
 
         total_emissions = total_client_emissions + server_emissions
@@ -166,6 +199,20 @@ class AggregateEmissions(type(strategy)):
 
         return aggregated_parameters, {"total_emissions": total_emissions}
 
+class AggregateDP(DifferentialPrivacyServerSideFixedClipping):
+    def __init__(self, strategy):
+        super().__init__(
+            strategy,
+            noise_multiplier=float(NOISE_MULTIPLIER),
+            clipping_norm=float(CLIPPING_NORM),
+            num_sampled_clients=SAMPLED_CLIENTS,
+        )
+
+    def aggregate_fit(self, server_round, results, failures):
+        weight_divergence(server_round, results)
+        
+        aggregated_parameters, _ = super().aggregate_fit(server_round, results, failures)
+        return aggregated_parameters
 
 class AggregateEmissionsDP(DifferentialPrivacyServerSideFixedClipping):
     def __init__(self, strategy):
@@ -177,6 +224,8 @@ class AggregateEmissionsDP(DifferentialPrivacyServerSideFixedClipping):
         )
 
     def aggregate_fit(self, server_round, results, failures):
+        weight_divergence(server_round, results)
+
         server_tracker = OfflineEmissionsTracker(
             country_iso_code=COUNTRY, save_to_file=False
         )
@@ -185,13 +234,11 @@ class AggregateEmissionsDP(DifferentialPrivacyServerSideFixedClipping):
             server_round, results, failures
         )
 
-        # Emissions from clients
         client_emissions = [
             res.metrics["emissions"] for _, res in results if "emissions" in res.metrics
         ]
         total_client_emissions = sum(client_emissions) if client_emissions else 0.0
 
-        # Server-side emissions
         server_emissions = server_tracker.stop()
 
         total_emissions = total_client_emissions + server_emissions
@@ -202,6 +249,21 @@ class AggregateEmissionsDP(DifferentialPrivacyServerSideFixedClipping):
         return aggregated_parameters, {"total_emissions": total_emissions}
 
 
+class AggregateMDP(MetricDifferentialPrivacyServerSideFixedClipping):
+    def __init__(self, strategy):
+        super().__init__(
+            strategy,
+            noise_multiplier=float(NOISE_MULTIPLIER),
+            clipping_norm=float(CLIPPING_NORM),
+            num_sampled_clients=SAMPLED_CLIENTS,
+        )
+
+    def aggregate_fit(self, server_round, results, failures):
+        weight_divergence(server_round, results)
+        
+        aggregated_parameters, _ = super().aggregate_fit(server_round, results, failures)
+        return aggregated_parameters
+    
 class AggregateEmissionsMDP(MetricDifferentialPrivacyServerSideFixedClipping):
     def __init__(self, strategy):
         super().__init__(
@@ -212,6 +274,8 @@ class AggregateEmissionsMDP(MetricDifferentialPrivacyServerSideFixedClipping):
         )
 
     def aggregate_fit(self, server_round, results, failures):
+        weight_divergence(server_round, results)
+
         server_tracker = OfflineEmissionsTracker(
             country_iso_code=COUNTRY, save_to_file=False
         )
@@ -220,13 +284,11 @@ class AggregateEmissionsMDP(MetricDifferentialPrivacyServerSideFixedClipping):
             server_round, results, failures
         )
 
-        # Emissions from clients
         client_emissions = [
             res.metrics["emissions"] for _, res in results if "emissions" in res.metrics
         ]
         total_client_emissions = sum(client_emissions) if client_emissions else 0.0
 
-        # Server-side emissions
         server_emissions = server_tracker.stop()
 
         total_emissions = total_client_emissions + server_emissions
@@ -236,57 +298,27 @@ class AggregateEmissionsMDP(MetricDifferentialPrivacyServerSideFixedClipping):
 
         return aggregated_parameters, {"total_emissions": total_emissions}
 
-
 if DP_BOOL is True:
     SAMPLED_CLIENTS = int(SAMPLED_CLIENTS)
     if METRIC_PRIVACY is True:
         if CODE_CARBON is True:
-            fl.server.start_server(
-                server_address="0.0.0.0:5000",
-                config=fl.server.ServerConfig(num_rounds=FEDERATED_ROUNDS),
-                strategy=AggregateEmissionsMDP(strategy),
-            )
+            final_strategy = AggregateEmissionsMDP(strategy)  
         else:
-            mdp_strategy = MetricDifferentialPrivacyServerSideFixedClipping(
-                strategy,
-                noise_multiplier=float(NOISE_MULTIPLIER),
-                clipping_norm=float(CLIPPING_NORM),
-                num_sampled_clients=SAMPLED_CLIENTS,
-            )
-            fl.server.start_server(
-                server_address="0.0.0.0:5000",
-                config=fl.server.ServerConfig(num_rounds=FEDERATED_ROUNDS),
-                strategy=mdp_strategy,
-            )
+            final_strategy = AggregateMDP(strategy)
     else:
         if CODE_CARBON is True:
-            fl.server.start_server(
-                server_address="0.0.0.0:5000",
-                config=fl.server.ServerConfig(num_rounds=FEDERATED_ROUNDS),
-                strategy=AggregateEmissionsDP(strategy),
-            )
+            final_strategy = AggregateEmissionsDP(strategy)
         else:
-            dp_strategy = DifferentialPrivacyServerSideFixedClipping(
-                strategy,
-                noise_multiplier=float(NOISE_MULTIPLIER),
-                clipping_norm=float(CLIPPING_NORM),
-                num_sampled_clients=SAMPLED_CLIENTS,
-            )
-            fl.server.start_server(
-                server_address="0.0.0.0:5000",
-                config=fl.server.ServerConfig(num_rounds=FEDERATED_ROUNDS),
-                strategy=dp_strategy,
-            )
+            final_strategy = AggregateDP(strategy) 
 else:
     if CODE_CARBON is True:
-        fl.server.start_server(
-            server_address="0.0.0.0:5000",
-            config=fl.server.ServerConfig(num_rounds=FEDERATED_ROUNDS),
-            strategy=AggregateEmissions(strategy),
-        )
+        final_strategy = AggregateEmissions(strategy)
     else:
-        fl.server.start_server(
-            server_address="0.0.0.0:5000",
-            config=fl.server.ServerConfig(num_rounds=FEDERATED_ROUNDS),
-            strategy=strategy,
-        )
+        final_strategy = AggregateDivergence(strategy)
+
+fl.server.start_server(
+    server_address="0.0.0.0:5000",
+    config=fl.server.ServerConfig(num_rounds=FEDERATED_ROUNDS),
+    strategy=final_strategy,
+)
+
