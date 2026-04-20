@@ -141,7 +141,6 @@ def get_divergence(wi, wj):
 
     return norm_wij/norm_wj
 
-
 def weight_divergence(server_round, results):
     client_weights = []
     for client_proxy, fit_res in results:
@@ -157,7 +156,7 @@ def weight_divergence(server_round, results):
     for i, (cid, weights) in enumerate(client_weights):
         div = get_divergence(weights, mean_weights)
         divergences.append((i + 1, cid, div))
-        print(f"ROUND {server_round} | Client {i + 1} (cid={cid}) | Divergence vs mean: {div:.3f}")
+        log(INFO, f"ROUND {server_round} | Client {i + 1} (cid={cid}) | Divergence vs mean: {div:.3f}")
 
 class AggregateDivergence(type(strategy)):
     def __init__(self, strategy):
@@ -167,7 +166,6 @@ class AggregateDivergence(type(strategy)):
     def aggregate_fit(self, server_round, results, failures):
         weight_divergence(server_round, results)
         return super().aggregate_fit(server_round, results, failures)
-
 
 class AggregateEmissions(type(strategy)):
     def __init__(self, strategy):
@@ -193,7 +191,7 @@ class AggregateEmissions(type(strategy)):
         server_emissions = server_tracker.stop()
 
         total_emissions = total_client_emissions + server_emissions
-        print(
+        log(INFO,
             f"ROUND {server_round}. Total Carbon Emissions (server and clients): {total_emissions} kg CO2"
         )
 
@@ -242,7 +240,7 @@ class AggregateEmissionsDP(DifferentialPrivacyServerSideFixedClipping):
         server_emissions = server_tracker.stop()
 
         total_emissions = total_client_emissions + server_emissions
-        print(
+        log(INFO,
             f"ROUND {server_round}. Total Carbon Emissions (server and clients): {total_emissions} kg CO2"
         )
 
@@ -292,7 +290,7 @@ class AggregateEmissionsMDP(MetricDifferentialPrivacyServerSideFixedClipping):
         server_emissions = server_tracker.stop()
 
         total_emissions = total_client_emissions + server_emissions
-        print(
+        log(INFO,
             f"ROUND {server_round}. Total Carbon Emissions (server and clients): {total_emissions} kg CO2"
         )
 
@@ -321,4 +319,3 @@ fl.server.start_server(
     config=fl.server.ServerConfig(num_rounds=FEDERATED_ROUNDS),
     strategy=final_strategy,
 )
-
